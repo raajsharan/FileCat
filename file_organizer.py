@@ -101,6 +101,12 @@ def _is_hidden_or_system(p: Path) -> bool:
     return False
 
 
+def new_folders_needed(plan):
+    """Category folders in the plan that do not exist yet (sorted, unique)."""
+    return sorted({dst.parent for _, dst in plan if not dst.parent.exists()},
+                  key=lambda p: p.name)
+
+
 def execute_plan(folder: Path, plan, progress=None):
     """Perform the moves, write an undo log. Returns (moved, errors)."""
     moved, errors = [], []
@@ -162,21 +168,119 @@ def relaunch_as_admin():
 
 
 # ---------------------------------- GUI ----------------------------------
+THEME = {
+    "bg": "#F3F5F9", "card": "#FFFFFF", "border": "#DDE3EC",
+    "primary": "#1F4E9C", "primary_dark": "#173B78", "primary_light": "#E8EFFB",
+    "text": "#1B2430", "muted": "#6B7685", "stripe": "#F7F9FC",
+    "danger": "#B42318", "ok": "#1A7F4B",
+}
+CATEGORY_COLORS = {
+    "Documents": "#2563EB", "Images": "#D97706", "Videos": "#7C3AED",
+    "Audio": "#DB2777", "Archives": "#0F766E", "Installers": "#B45309",
+    "Code": "#16A34A", "Other": "#6B7280",
+}
+CATEGORY_ICONS = {
+    "Documents": "\U0001F4C4", "Images": "\U0001F5BC", "Videos": "\U0001F3AC",
+    "Audio": "\U0001F3B5", "Archives": "\U0001F4E6", "Installers": "\U0001F4BF",
+    "Code": "\U0001F4BB", "Other": "\U0001F4C1",
+}
+
+
+def human_size(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
 def run_gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    root = tk.Tk()
-    root.title(f"{APP_NAME} (Administrator)")
-    root.geometry("860x560")
-    state = {"plan": [], "folder": None}
+    if os.name == "nt":  # crisp text on high-DPI screens
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
 
-    top = ttk.Frame(root, padding=10)
-    top.pack(fill="x")
+    T = THEME
+    root = tk.Tk()
+    root.title(f"{APP_NAME}")
+    root.geometry("1040x700")
+    root.minsize(880, 580)
+    root.configure(bg=T["bg"])
+    FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=(FONT, 10), background=T["bg"], foreground=T["text"])
+    style.configure("TFrame", background=T["bg"])
+    style.configure("Card.TFrame", background=T["card"], relief="solid", borderwidth=1,
+                    bordercolor=T["border"])
+    style.configure("Card.TLabel", background=T["card"])
+    style.configure("Muted.TLabel", background=T["card"], foreground=T["muted"])
+    style.configure("Section.TLabel", background=T["card"], font=(FONT, 10, "bold"))
+    style.configure("TCheckbutton", background=T["card"])
+    style.map("TCheckbutton", background=[("active", T["card"])])
+    style.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=T["border"],
+                    lightcolor=T["border"], darkcolor=T["border"], padding=6)
+    style.configure("TButton", padding=(14, 8), background="#FFFFFF", foreground=T["text"],
+                    bordercolor=T["border"], lightcolor="#FFFFFF", darkcolor="#FFFFFF",
+                    focusthickness=0, focuscolor="none")
+    style.map("TButton", background=[("active", T["primary_light"]), ("disabled", T["bg"])],
+              bordercolor=[("active", T["primary"])])
+    style.configure("Accent.TButton", padding=(22, 10), font=(FONT, 10, "bold"),
+                    background=T["primary"], foreground="#FFFFFF", bordercolor=T["primary"],
+                    lightcolor=T["primary"], darkcolor=T["primary"])
+    style.map("Accent.TButton",
+              background=[("active", T["primary_dark"]), ("disabled", "#9DB2D6")],
+              foreground=[("disabled", "#FFFFFF")], bordercolor=[("active", T["primary_dark"])])
+    style.configure("Treeview", font=(FONT, 10), rowheight=30, background=T["card"],
+                    fieldbackground=T["card"], borderwidth=0)
+    style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background=T["primary_light"],
+                    foreground=T["primary_dark"], padding=(10, 8), relief="flat")
+    style.map("Treeview.Heading", background=[("active", "#D7E4FA")])
+    style.map("Treeview", background=[("selected", "#CFE0FA")],
+              foreground=[("selected", T["text"])])
+    style.configure("Horizontal.TProgressbar", troughcolor=T["border"], background=T["primary"],
+                    bordercolor=T["border"], lightcolor=T["primary"], darkcolor=T["primary"])
+    style.configure("Vertical.TScrollbar", background=T["border"], troughcolor=T["card"],
+                    bordercolor=T["card"], arrowcolor=T["muted"])
+
+    plan_map = {}          # tree item id -> (src, dst)
+    state = {"folder": None, "sort": ("category", False)}
+
+    # ---- header ----
+    header = tk.Frame(root, bg=T["primary"], height=72)
+    header.pack(fill="x")
+    header.pack_propagate(False)
+    tk.Label(header, text="\U0001F5C2", bg=T["primary"], fg="white",
+             font=(FONT, 24)).pack(side="left", padx=(22, 10))
+    titles = tk.Frame(header, bg=T["primary"])
+    titles.pack(side="left", pady=12)
+    tk.Label(titles, text=APP_NAME, bg=T["primary"], fg="white",
+             font=(FONT, 16, "bold")).pack(anchor="w")
+    tk.Label(titles, text="Preview, confirm and sort files into category folders",
+             bg=T["primary"], fg="#C9D8F2", font=(FONT, 9)).pack(anchor="w")
+    admin_txt = "●  Administrator" if is_admin() else "●  Standard user"
+    tk.Label(header, text=admin_txt, bg=T["primary_dark"], fg="white",
+             font=(FONT, 9, "bold"), padx=12, pady=5).pack(side="right", padx=22)
+
+    body = ttk.Frame(root, padding=(20, 16, 20, 8))
+    body.pack(fill="both", expand=True)
+
+    # ---- folder card ----
+    card1 = ttk.Frame(body, style="Card.TFrame", padding=16)
+    card1.pack(fill="x")
+    ttk.Label(card1, text="1  Choose a folder to organize", style="Section.TLabel").pack(anchor="w")
+    row = ttk.Frame(card1, style="Card.TFrame")
+    row.pack(fill="x", pady=(10, 4))
     folder_var = tk.StringVar()
+    entry = ttk.Entry(row, textvariable=folder_var)
+    entry.pack(side="left", fill="x", expand=True, ipady=3)
+    entry.bind("<Return>", lambda e: scan())
     sub_var = tk.BooleanVar(value=False)
-    ttk.Label(top, text="Folder:").pack(side="left")
-    ttk.Entry(top, textvariable=folder_var, width=70).pack(side="left", padx=6)
 
     def browse():
         d = filedialog.askdirectory(title="Choose folder to organize")
@@ -184,107 +288,223 @@ def run_gui():
             folder_var.set(os.path.normpath(d))
             scan()
 
-    ttk.Button(top, text="Browse...", command=browse).pack(side="left")
+    ttk.Button(row, text="\U0001F4C2  Browse...", command=browse).pack(side="left", padx=(10, 0))
+    ttk.Checkbutton(card1, text="Include files inside subfolders", variable=sub_var,
+                    command=lambda: scan()).pack(anchor="w", pady=(6, 0))
 
-    opts = ttk.Frame(root, padding=(10, 0))
-    opts.pack(fill="x")
-    ttk.Checkbutton(opts, text="Include files in subfolders", variable=sub_var,
-                    command=lambda: scan()).pack(side="left")
+    # ---- summary chips ----
+    chips = ttk.Frame(body)
+    chips.pack(fill="x", pady=(14, 8))
 
-    cols = ("category", "file", "from")
-    tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="extended")
-    tree.heading("category", text="Move to")
-    tree.heading("file", text="File")
-    tree.heading("from", text="Current location")
-    tree.column("category", width=110, anchor="w")
-    tree.column("file", width=300, anchor="w")
-    tree.column("from", width=420, anchor="w")
-    tree.pack(fill="both", expand=True, padx=10, pady=8)
+    def render_chips(counts, sizes):
+        for w in chips.winfo_children():
+            w.destroy()
+        if not counts:
+            return
+        for cat in list(CATEGORIES) + [OTHER]:
+            if cat not in counts:
+                continue
+            chip = tk.Frame(chips, bg=T["card"], highlightbackground=T["border"],
+                            highlightthickness=1)
+            chip.pack(side="left", padx=(0, 8))
+            tk.Frame(chip, bg=CATEGORY_COLORS[cat], width=5).pack(side="left", fill="y")
+            inner = tk.Frame(chip, bg=T["card"])
+            inner.pack(side="left", padx=10, pady=6)
+            tk.Label(inner, text=f"{CATEGORY_ICONS[cat]} {cat}", bg=T["card"], fg=T["text"],
+                     font=(FONT, 9, "bold")).pack(anchor="w")
+            tk.Label(inner, text=f"{counts[cat]} files · {human_size(sizes[cat])}",
+                     bg=T["card"], fg=T["muted"], font=(FONT, 8)).pack(anchor="w")
 
-    status = tk.StringVar(value="Choose a folder to preview the changes.")
-    ttk.Label(root, textvariable=status, padding=(10, 0)).pack(fill="x")
-    bar = ttk.Progressbar(root, mode="determinate")
-    bar.pack(fill="x", padx=10, pady=6)
+    # ---- preview card ----
+    card2 = ttk.Frame(body, style="Card.TFrame", padding=(0, 12, 0, 0))
+    card2.pack(fill="both", expand=True)
+    head = ttk.Frame(card2, style="Card.TFrame")
+    head.pack(fill="x", padx=16, pady=(0, 8))
+    ttk.Label(head, text="2  Review the planned moves", style="Section.TLabel").pack(side="left")
+    count_var = tk.StringVar(value="")
+    ttk.Label(head, textvariable=count_var, style="Muted.TLabel").pack(side="right")
 
-    btns = ttk.Frame(root, padding=10)
-    btns.pack(fill="x")
+    wrap = ttk.Frame(card2, style="Card.TFrame")
+    wrap.pack(fill="both", expand=True)
+    cols = ("category", "file", "size", "from")
+    heads = {"category": "Move to", "file": "File", "size": "Size", "from": "Current location"}
+    tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="extended")
+    for c, w, anchor in (("category", 170, "w"), ("file", 300, "w"),
+                         ("size", 90, "e"), ("from", 380, "w")):
+        tree.heading(c, text=heads[c], command=lambda c=c: sort_by(c))
+        tree.column(c, width=w, anchor=anchor, stretch=(c in ("file", "from")))
+    vsb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=vsb.set)
+    tree.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
+    for cat, col in CATEGORY_COLORS.items():
+        tree.tag_configure(cat, foreground=col)
+    tree.tag_configure("stripe", background=T["stripe"])
+
+    empty_var = tk.StringVar(value="Choose a folder above to see what will be moved.")
+    empty_lbl = tk.Label(wrap, textvariable=empty_var, bg=T["card"], fg=T["muted"],
+                         font=(FONT, 11))
+
+    def show_empty(show):
+        if show:
+            empty_lbl.place(relx=0.5, rely=0.45, anchor="center")
+        else:
+            empty_lbl.place_forget()
+
+    # ---- action bar ----
+    actions = ttk.Frame(body, padding=(0, 12, 0, 0))
+    actions.pack(fill="x")
+    ttk.Button(actions, text="↻  Rescan", command=lambda: scan()).pack(side="left")
+    remove_btn = ttk.Button(actions, text="✕  Remove selected", command=lambda: remove_selected())
+    remove_btn.pack(side="left", padx=8)
+    ttk.Button(actions, text="↶  Undo last run", command=lambda: undo()).pack(side="left")
+    go_btn = ttk.Button(actions, text="Confirm and Move  ▶", style="Accent.TButton",
+                        command=lambda: confirm_and_move(), state="disabled")
+    go_btn.pack(side="right")
+
+    # ---- status bar ----
+    sbar = tk.Frame(root, bg=T["card"], highlightbackground=T["border"], highlightthickness=1)
+    sbar.pack(fill="x", side="bottom")
+    status = tk.StringVar(value="Ready")
+    tk.Label(sbar, textvariable=status, bg=T["card"], fg=T["muted"], font=(FONT, 9),
+             anchor="w").pack(side="left", padx=14, pady=6)
+    bar = ttk.Progressbar(sbar, mode="determinate", length=220)
+    bar.pack(side="right", padx=14, pady=6)
+
+    # ---- behavior ----
+    def refresh_tree():
+        tree.delete(*tree.get_children())
+        plan_map.clear()
+        counts, sizes = {}, {}
+        items = state.get("plan", [])
+        for i, (src, dst) in enumerate(items):
+            cat = dst.parent.name
+            try:
+                sz = src.stat().st_size
+            except OSError:
+                sz = 0
+            counts[cat] = counts.get(cat, 0) + 1
+            sizes[cat] = sizes.get(cat, 0) + sz
+            new = "" if dst.parent.exists() else "  (new folder)"
+            tags = (cat,) + (("stripe",) if i % 2 else ())
+            iid = tree.insert("", "end", tags=tags, values=(
+                f"{CATEGORY_ICONS.get(cat, '')} {cat}{new}", src.name, human_size(sz), str(src.parent)))
+            plan_map[iid] = (src, dst)
+        render_chips(counts, sizes)
+        count_var.set(f"{len(plan_map)} file(s) ready to move")
+        go_btn.state(["!disabled"] if plan_map else ["disabled"])
+        show_empty(not plan_map)
 
     def scan():
-        tree.delete(*tree.get_children())
         state["plan"], state["folder"] = [], None
-        text = folder_var.get().strip()
+        text = folder_var.get().strip().strip('"')
         if not text:
+            empty_var.set("Choose a folder above to see what will be moved.")
+            refresh_tree()
             return
         folder = Path(text)
         if not folder.is_dir():
-            status.set("That folder does not exist.")
+            empty_var.set("That folder does not exist.")
+            status.set("Folder not found.")
+            refresh_tree()
             return
         if is_protected_folder(folder):
-            status.set("Protected location (drive root or system folder). Pick another folder.")
+            empty_var.set("Protected location (drive root or system folder).\nPick another folder.")
+            status.set("Protected location refused.")
+            refresh_tree()
             return
-        plan = build_plan(folder, sub_var.get())
-        state["plan"], state["folder"] = plan, folder
-        for src, dst in plan:
-            tree.insert("", "end", values=(dst.parent.name, src.name, str(src.parent)))
-        counts = {}
-        for _, dst in plan:
-            counts[dst.parent.name] = counts.get(dst.parent.name, 0) + 1
-        summary = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) or "nothing to move"
-        status.set(f"{len(plan)} file(s) planned. {summary}")
+        status.set("Scanning...")
+        root.update_idletasks()
+        state["plan"] = build_plan(folder, sub_var.get())
+        state["folder"] = folder
+        empty_var.set("Nothing to organize here. Everything is already sorted.")
+        refresh_tree()
+        status.set(f"Scanned {folder}")
+
+    def sort_by(col):
+        last_col, rev = state["sort"]
+        rev = (not rev) if last_col == col else False
+        state["sort"] = (col, rev)
+        key = (lambda iid: tree.set(iid, col).lower()) if col != "size" else \
+              (lambda iid: plan_map[iid][0].stat().st_size if plan_map[iid][0].exists() else 0)
+        for idx, iid in enumerate(sorted(tree.get_children(), key=key, reverse=rev)):
+            tree.move(iid, "", idx)
 
     def remove_selected():
-        for iid in tree.selection():
-            idx = tree.index(iid)
-            tree.delete(iid)
-            state["plan"].pop(idx)
-        status.set(f"{len(state['plan'])} file(s) planned.")
+        sel = tree.selection()
+        if not sel:
+            status.set("Select one or more rows first.")
+            return
+        keep = [v for k, v in plan_map.items() if k not in sel]
+        state["plan"] = keep
+        refresh_tree()
+        status.set(f"Removed {len(sel)} item(s) from the plan.")
 
     def confirm_and_move():
-        plan, folder = state["plan"], state["folder"]
+        plan, folder = list(plan_map.values()), state["folder"]
         if not plan:
-            messagebox.showinfo(APP_NAME, "There is nothing to move.")
             return
+        new_dirs = new_folders_needed(plan)
+        if new_dirs:
+            names = "\n".join(f"  • {d.name}" for d in new_dirs)
+            if not messagebox.askyesno(
+                    "Create new folders?",
+                    f"These folders do not exist yet inside:\n{folder}\n\n{names}\n\n"
+                    "Create them automatically?", icon="question"):
+                status.set("Cancelled. No folders were created and no files were moved.")
+                return
+            for d in new_dirs:
+                d.mkdir(parents=True, exist_ok=True)
         if not messagebox.askyesno(
-                "Confirm",
+                "Confirm move",
                 f"Move {len(plan)} file(s) into category folders inside:\n\n{folder}\n\n"
                 "You can undo this afterwards with 'Undo last run'. Continue?",
                 icon="warning"):
             status.set("Cancelled. No files were moved.")
             return
         bar["maximum"] = len(plan)
+        go_btn.state(["disabled"])
 
         def progress(i, n):
             bar["value"] = i
+            status.set(f"Moving files... {i} of {n}")
             root.update_idletasks()
 
         moved, errors = execute_plan(folder, plan, progress)
         msg = f"Moved {len(moved)} file(s)."
         if errors:
-            msg += f"\n{len(errors)} could not be moved:\n" + "\n".join(
-                f"- {Path(s).name}: {e}" for s, e in errors[:8])
+            msg += f"\n\n{len(errors)} could not be moved:\n" + "\n".join(
+                f"• {Path(s).name}: {e}" for s, e in errors[:8])
         messagebox.showinfo(APP_NAME, msg)
         bar["value"] = 0
         scan()
+        status.set(f"Done. Moved {len(moved)} file(s)" + (f", {len(errors)} failed." if errors else "."))
 
     def undo():
-        text = folder_var.get().strip()
+        text = folder_var.get().strip().strip('"')
         if not text or not Path(text).is_dir():
             messagebox.showwarning(APP_NAME, "Choose the folder you organized first.")
             return
-        if not messagebox.askyesno("Confirm undo", "Move files back to where they were?"):
+        if not (Path(text) / LOG_NAME).exists():
+            messagebox.showinfo(APP_NAME, "There is no previous run to undo in this folder.")
+            return
+        if not messagebox.askyesno("Confirm undo", "Move the files back to where they were?"):
             return
         restored, errors = undo_last_run(Path(text))
         msg = f"Restored {restored} file(s)."
         if errors:
-            msg += "\n" + "\n".join(errors[:8])
+            msg += "\n\n" + "\n".join(errors[:8])
         messagebox.showinfo(APP_NAME, msg)
         scan()
+        status.set(f"Undo complete. Restored {restored} file(s).")
 
-    ttk.Button(btns, text="Rescan", command=scan).pack(side="left")
-    ttk.Button(btns, text="Remove selected from plan", command=remove_selected).pack(side="left", padx=6)
-    ttk.Button(btns, text="Undo last run", command=undo).pack(side="left")
-    ttk.Button(btns, text="Confirm and Move", command=confirm_and_move).pack(side="right")
+    menu = tk.Menu(root, tearoff=0)
+    menu.add_command(label="Remove from plan", command=remove_selected)
+    tree.bind("<Button-3>", lambda e: (tree.identify_row(e.y) and
+              (tree.selection_add(tree.identify_row(e.y)) or menu.tk_popup(e.x_root, e.y_root))))
+    tree.bind("<Delete>", lambda e: remove_selected())
 
+    show_empty(True)
     root.mainloop()
 
 
