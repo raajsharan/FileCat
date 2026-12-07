@@ -168,21 +168,23 @@ def relaunch_as_admin():
 
 
 # ---------------------------------- GUI ----------------------------------
-THEME = {
-    "bg": "#F3F5F9", "card": "#FFFFFF", "border": "#DDE3EC",
-    "primary": "#1F4E9C", "primary_dark": "#173B78", "primary_light": "#E8EFFB",
-    "text": "#1B2430", "muted": "#6B7685", "stripe": "#F7F9FC",
-    "danger": "#B42318", "ok": "#1A7F4B",
-}
+# Skeuomorphic look: brushed metal chassis, beveled glossy buttons, a physical
+# toggle switch, inset "wells", LCD read-outs and an LED status strip. Everything
+# is drawn with standard tkinter canvases, so no extra packages are needed.
 CATEGORY_COLORS = {
-    "Documents": "#2563EB", "Images": "#D97706", "Videos": "#7C3AED",
-    "Audio": "#DB2777", "Archives": "#0F766E", "Installers": "#B45309",
-    "Code": "#16A34A", "Other": "#6B7280",
+    "Documents": "#2F6FDE", "Images": "#E08A00", "Videos": "#8B45E0",
+    "Audio": "#D6338A", "Archives": "#0E8F83", "Installers": "#B8620B",
+    "Code": "#2E9E3A", "Other": "#6F7681",
 }
 CATEGORY_ICONS = {
     "Documents": "\U0001F4C4", "Images": "\U0001F5BC", "Videos": "\U0001F3AC",
     "Audio": "\U0001F3B5", "Archives": "\U0001F4E6", "Installers": "\U0001F4BF",
     "Code": "\U0001F4BB", "Other": "\U0001F4C1",
+}
+SK = {
+    "chassis": "#C4C8CF", "panel": "#DCDFE4", "ink": "#2B3038", "engrave": "#5A616C",
+    "well": "#FBFCFD", "lcd_bg": "#0E1B14", "lcd_fg": "#6BFF9A", "dark": "#1C2128",
+    "edge": "#6F7681",
 }
 
 
@@ -194,9 +196,34 @@ def human_size(n: int) -> str:
         size /= 1024
 
 
+def _rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def mix(c1, c2, t):
+    a, b = _rgb(c1), _rgb(c2)
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(a[i] + (b[i] - a[i]) * t))) for i in range(3))
+
+
+def lighten(c, t):
+    return mix(c, "#ffffff", t)
+
+
+def darken(c, t):
+    return mix(c, "#000000", t)
+
+
+def vgradient(cv, x0, y0, x1, y1, top, bottom):
+    h = max(1, y1 - y0)
+    for i in range(h + 1):
+        cv.create_line(x0, y0 + i, x1, y0 + i, fill=mix(top, bottom, i / h))
+
+
 def run_gui():
+    import random
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    from tkinter import font as tkfont
 
     if os.name == "nt":  # crisp text on high-DPI screens
         try:
@@ -204,83 +231,228 @@ def run_gui():
         except Exception:
             pass
 
-    T = THEME
-    root = tk.Tk()
-    root.title(f"{APP_NAME}")
-    root.geometry("1040x700")
-    root.minsize(880, 580)
-    root.configure(bg=T["bg"])
     FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+    MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
+
+    # ------------------------- custom skeuomorphic widgets -------------------------
+    class SkeuButton(tk.Canvas):
+        PALETTES = {  # top, bottom, border, text, text shadow
+            "normal": ("#FDFDFE", "#C3C8D0", "#6F7681", "#272C33", "#FFFFFF"),
+            "primary": ("#8BE58B", "#2A9A36", "#17561F", "#FFFFFF", "#17561F"),
+        }
+
+        def __init__(self, parent, text, command, kind="normal", width=140, height=40, bg=None):
+            super().__init__(parent, width=width, height=height, bd=0, highlightthickness=0,
+                             bg=bg or SK["chassis"])
+            self.text, self.command, self.kind = text, command, kind
+            self.w, self.h = width, height
+            self.enabled, self.hover, self.pressed = True, False, False
+            self.font = (FONT, 10, "bold")
+            self.bind("<Enter>", lambda e: self._set(hover=True))
+            self.bind("<Leave>", lambda e: self._set(hover=False, pressed=False))
+            self.bind("<ButtonPress-1>", lambda e: self._set(pressed=True))
+            self.bind("<ButtonRelease-1>", self._release)
+            self._draw()
+
+        def _set(self, **kw):
+            for k, v in kw.items():
+                setattr(self, k, v)
+            self._draw()
+
+        def _release(self, e):
+            was = self.pressed
+            self._set(pressed=False)
+            if was and self.enabled and 0 <= e.x <= self.w and 0 <= e.y <= self.h:
+                self.command()
+
+        def set_enabled(self, on):
+            self.enabled = on
+            self.configure(cursor="hand2" if on else "arrow")
+            self._draw()
+
+        def _draw(self):
+            self.delete("all")
+            top, bot, border, fg, shadow = self.PALETTES[self.kind]
+            if not self.enabled:
+                top, bot, border, fg, shadow = "#E9EBEE", "#D2D5DA", "#A9AEB6", "#9AA0A9", "#FFFFFF"
+            elif self.hover and not self.pressed:
+                top, bot = lighten(top, .15), lighten(bot, .12)
+            bw, bh = self.w - 3, self.h - 3
+            if not self.pressed:  # drop shadow under a raised key
+                self.create_rectangle(3, 3, bw + 2, bh + 2, fill="#9BA1AA", outline="")
+            if self.pressed:
+                top, bot = darken(bot, .12), darken(top, .22)
+            mid = bh // 2
+            vgradient(self, 1, 1, bw - 1, mid, lighten(top, .25) if not self.pressed else top, top)
+            vgradient(self, 1, mid + 1, bw - 1, bh - 1, darken(bot, .06), bot)
+            self.create_rectangle(0, 0, bw, bh, outline=border)
+            if not self.pressed:  # inner highlight rim
+                self.create_line(2, 2, bw - 2, 2, fill=lighten(top, .7))
+                self.create_line(2, 2, 2, bh - 2, fill=lighten(top, .45))
+            off = 1 if self.pressed else 0
+            cx, cy = bw // 2 + off, bh // 2 + off
+            self.create_text(cx, cy + 1, text=self.text, font=self.font, fill=shadow)
+            self.create_text(cx, cy, text=self.text, font=self.font, fill=fg)
+
+    class ToggleSwitch(tk.Canvas):
+        def __init__(self, parent, variable, command=None, bg=None):
+            super().__init__(parent, width=70, height=30, bd=0, highlightthickness=0,
+                             bg=bg or SK["panel"], cursor="hand2")
+            self.var, self.command = variable, command
+            self.bind("<Button-1>", self._toggle)
+            self.var.trace_add("write", lambda *a: self._draw())
+            self._draw()
+
+        def _toggle(self, e=None):
+            self.var.set(not self.var.get())
+            if self.command:
+                self.command()
+
+        def _draw(self):
+            on = self.var.get()
+            self.delete("all")
+            track = "#2FA83B" if on else "#8D939C"
+            self.create_oval(2, 3, 28, 27, fill=darken(track, .25), outline=SK["edge"])
+            self.create_oval(42, 3, 68, 27, fill=darken(track, .25), outline=SK["edge"])
+            self.create_rectangle(15, 3, 55, 27, fill=darken(track, .25), outline=SK["edge"])
+            self.create_rectangle(15, 4, 55, 26, fill=darken(track, .25), outline="")
+            self.create_oval(4, 5, 26, 25, fill=track, outline="")
+            self.create_oval(44, 5, 66, 25, fill=track, outline="")
+            self.create_rectangle(15, 5, 55, 25, fill=track, outline="")
+            self.create_text(22 if not on else 48, 15, text="ON" if on else "OFF",
+                             font=(FONT, 7, "bold"), fill="#FFFFFF" if on else "#EEF0F3")
+            kx = 40 if on else 4  # the physical knob
+            self.create_oval(kx + 1, 5, kx + 27, 29, fill="#7A808A", outline="")
+            self.create_oval(kx, 3, kx + 26, 27, fill="#DDE0E5", outline=SK["edge"])
+            self.create_oval(kx + 3, 5, kx + 23, 18, fill="#F8F9FB", outline="")
+            self.create_oval(kx + 8, 8, kx + 16, 14, fill="#FFFFFF", outline="")
+
+    class GlossProgress(tk.Canvas):
+        def __init__(self, parent, width=240, height=20):
+            super().__init__(parent, width=width, height=height, bd=0, highlightthickness=0,
+                             bg=SK["dark"])
+            self.frac = 0.0
+            self.bind("<Configure>", lambda e: self._draw())
+            self._draw()
+
+        def set(self, value, maximum):
+            self.frac = 0 if not maximum else min(1.0, value / maximum)
+            self._draw()
+            self.update_idletasks()
+
+        def _draw(self):
+            self.delete("all")
+            w, h = max(40, self.winfo_width()), max(14, self.winfo_height())
+            self.create_rectangle(0, 0, w - 1, h - 1, fill="#0A0D11", outline="#000000")
+            self.create_line(1, 1, w - 2, 1, fill="#3B424C")
+            fill_w = int((w - 6) * self.frac)
+            if fill_w > 0:
+                vgradient(self, 3, 3, 3 + fill_w, h // 2, "#B5FFB5", "#4EDB5B")
+                vgradient(self, 3, h // 2 + 1, 3 + fill_w, h - 4, "#2FA83B", "#1E7A29")
+                for x in range(13, 3 + fill_w, 10):  # segment ticks
+                    self.create_line(x, 3, x, h - 4, fill="#17621F")
+
+    class Engraved(tk.Canvas):
+        def __init__(self, parent, text, bg=None, size=9):
+            f = tkfont.Font(family=FONT, size=size, weight="bold")
+            w, h = f.measure(text) + 6, f.metrics("linespace") + 6
+            super().__init__(parent, width=w, height=h, bd=0, highlightthickness=0,
+                             bg=bg or SK["panel"])
+            self.create_text(3, h // 2 + 1, text=text, font=f, anchor="w", fill="#FFFFFF")
+            self.create_text(3, h // 2, text=text, font=f, anchor="w", fill=SK["engrave"])
+
+    # --------------------------------- window ---------------------------------
+    root = tk.Tk()
+    root.title(APP_NAME)
+    root.geometry("1060x740")
+    root.minsize(900, 620)
+    root.configure(bg=SK["chassis"])
 
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", font=(FONT, 10), background=T["bg"], foreground=T["text"])
-    style.configure("TFrame", background=T["bg"])
-    style.configure("Card.TFrame", background=T["card"], relief="solid", borderwidth=1,
-                    bordercolor=T["border"])
-    style.configure("Card.TLabel", background=T["card"])
-    style.configure("Muted.TLabel", background=T["card"], foreground=T["muted"])
-    style.configure("Section.TLabel", background=T["card"], font=(FONT, 10, "bold"))
-    style.configure("TCheckbutton", background=T["card"])
-    style.map("TCheckbutton", background=[("active", T["card"])])
-    style.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=T["border"],
-                    lightcolor=T["border"], darkcolor=T["border"], padding=6)
-    style.configure("TButton", padding=(14, 8), background="#FFFFFF", foreground=T["text"],
-                    bordercolor=T["border"], lightcolor="#FFFFFF", darkcolor="#FFFFFF",
-                    focusthickness=0, focuscolor="none")
-    style.map("TButton", background=[("active", T["primary_light"]), ("disabled", T["bg"])],
-              bordercolor=[("active", T["primary"])])
-    style.configure("Accent.TButton", padding=(22, 10), font=(FONT, 10, "bold"),
-                    background=T["primary"], foreground="#FFFFFF", bordercolor=T["primary"],
-                    lightcolor=T["primary"], darkcolor=T["primary"])
-    style.map("Accent.TButton",
-              background=[("active", T["primary_dark"]), ("disabled", "#9DB2D6")],
-              foreground=[("disabled", "#FFFFFF")], bordercolor=[("active", T["primary_dark"])])
-    style.configure("Treeview", font=(FONT, 10), rowheight=30, background=T["card"],
-                    fieldbackground=T["card"], borderwidth=0)
-    style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background=T["primary_light"],
-                    foreground=T["primary_dark"], padding=(10, 8), relief="flat")
-    style.map("Treeview.Heading", background=[("active", "#D7E4FA")])
-    style.map("Treeview", background=[("selected", "#CFE0FA")],
-              foreground=[("selected", T["text"])])
-    style.configure("Horizontal.TProgressbar", troughcolor=T["border"], background=T["primary"],
-                    bordercolor=T["border"], lightcolor=T["primary"], darkcolor=T["primary"])
-    style.configure("Vertical.TScrollbar", background=T["border"], troughcolor=T["card"],
-                    bordercolor=T["card"], arrowcolor=T["muted"])
+    style.configure("Treeview", font=(FONT, 10), rowheight=30, background=SK["well"],
+                    fieldbackground=SK["well"], borderwidth=0)
+    style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background="#D3D7DD",
+                    foreground=SK["ink"], padding=(10, 7), relief="raised", borderwidth=2,
+                    lightcolor="#FFFFFF", darkcolor="#9AA0A9", bordercolor="#8D939C")
+    style.map("Treeview.Heading", background=[("active", "#E6E9ED")])
+    style.map("Treeview", background=[("selected", "#BBD3F7")],
+              foreground=[("selected", SK["ink"])])
+    style.configure("Vertical.TScrollbar", background="#C3C8D0", troughcolor="#E7EAEE",
+                    bordercolor="#8D939C", arrowcolor=SK["ink"], lightcolor="#FFFFFF",
+                    darkcolor="#9AA0A9")
 
-    plan_map = {}          # tree item id -> (src, dst)
-    state = {"folder": None, "sort": ("category", False)}
+    plan_map = {}  # tree item id -> (src, dst)
+    state = {"folder": None, "plan": [], "sort": ("category", False)}
 
-    # ---- header ----
-    header = tk.Frame(root, bg=T["primary"], height=72)
+    # --------------------------------- header ---------------------------------
+    header = tk.Canvas(root, height=88, bd=0, highlightthickness=0, bg=SK["chassis"])
     header.pack(fill="x")
-    header.pack_propagate(False)
-    tk.Label(header, text="\U0001F5C2", bg=T["primary"], fg="white",
-             font=(FONT, 24)).pack(side="left", padx=(22, 10))
-    titles = tk.Frame(header, bg=T["primary"])
-    titles.pack(side="left", pady=12)
-    tk.Label(titles, text=APP_NAME, bg=T["primary"], fg="white",
-             font=(FONT, 16, "bold")).pack(anchor="w")
-    tk.Label(titles, text="Preview, confirm and sort files into category folders",
-             bg=T["primary"], fg="#C9D8F2", font=(FONT, 9)).pack(anchor="w")
-    admin_txt = "●  Administrator" if is_admin() else "●  Standard user"
-    tk.Label(header, text=admin_txt, bg=T["primary_dark"], fg="white",
-             font=(FONT, 9, "bold"), padx=12, pady=5).pack(side="right", padx=22)
 
-    body = ttk.Frame(root, padding=(20, 16, 20, 8))
+    def draw_header(e=None):
+        header.delete("all")
+        w = max(header.winfo_width(), 600)
+        h = 88
+        vgradient(header, 0, 0, w, h - 3, "#F6F7F9", "#B4B9C2")
+        rnd = random.Random(7)  # brushed-metal grain
+        for _ in range(140):
+            y = rnd.randint(0, h - 4)
+            x = rnd.randint(0, w)
+            base = mix("#F6F7F9", "#B4B9C2", y / h)
+            col = lighten(base, .35) if rnd.random() > .5 else darken(base, .06)
+            header.create_line(x, y, x + rnd.randint(40, 260), y, fill=col)
+        header.create_line(0, h - 3, w, h - 3, fill="#6F7681")
+        header.create_line(0, h - 2, w, h - 2, fill="#3E444D")
+        header.create_line(0, h - 1, w, h - 1, fill="#1C2128")
+        for sx, sy in ((14, 14), (w - 14, 14), (14, h - 18), (w - 14, h - 18)):  # screws
+            header.create_oval(sx - 6, sy - 5, sx + 6, sy + 7, fill="#8D939C", outline="")
+            header.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, fill="#C8CCD3", outline="#6F7681")
+            header.create_oval(sx - 3, sy - 4, sx + 1, sy - 1, fill="#F2F4F6", outline="")
+            header.create_line(sx - 4, sy + 3, sx + 4, sy - 3, fill="#4B525C", width=2)
+        # manila folder icon
+        header.create_polygon(34, 30, 54, 30, 60, 38, 94, 38, 94, 70, 34, 70, fill="#C98F1B",
+                              outline="#7A5410")
+        vgradient(header, 36, 44, 92, 68, "#FCE3A0", "#E2A93A")
+        header.create_rectangle(35, 43, 93, 69, outline="#8A5E0F")
+        header.create_line(37, 45, 91, 45, fill="#FFF6D8")
+        header.create_text(112, 36, text=APP_NAME, anchor="w", font=(FONT, 21, "bold"), fill="#FFFFFF")
+        header.create_text(111, 35, text=APP_NAME, anchor="w", font=(FONT, 21, "bold"), fill="#343A44")
+        header.create_text(113, 63, text="Preview, confirm and sort files into category folders",
+                           anchor="w", font=(FONT, 10), fill="#FFFFFF")
+        header.create_text(112, 62, text="Preview, confirm and sort files into category folders",
+                           anchor="w", font=(FONT, 10), fill="#5A616C")
+        # LED badge
+        admin = is_admin()
+        bx = w - 250
+        header.create_rectangle(bx, 28, w - 34, 60, fill="#14191F", outline="#6F7681")
+        header.create_rectangle(bx + 1, 29, w - 35, 59, outline="#000000")
+        led = "#46F07A" if admin else "#FFB020"
+        header.create_oval(bx + 12, 36, bx + 28, 52, fill=darken(led, .45), outline="#000000")
+        header.create_oval(bx + 13, 37, bx + 27, 51, fill=led, outline="")
+        header.create_oval(bx + 16, 39, bx + 21, 43, fill="#FFFFFF", outline="")
+        header.create_text(bx + 38, 44, text="ADMINISTRATOR" if admin else "STANDARD USER",
+                           anchor="w", font=(MONO, 10, "bold"), fill="#9CF5B6" if admin else "#FFD27A")
+
+    header.bind("<Configure>", draw_header)
+
+    # ---------------------------------- body ----------------------------------
+    body = tk.Frame(root, bg=SK["chassis"], padx=20, pady=14)
     body.pack(fill="both", expand=True)
 
-    # ---- folder card ----
-    card1 = ttk.Frame(body, style="Card.TFrame", padding=16)
-    card1.pack(fill="x")
-    ttk.Label(card1, text="1  Choose a folder to organize", style="Section.TLabel").pack(anchor="w")
-    row = ttk.Frame(card1, style="Card.TFrame")
-    row.pack(fill="x", pady=(10, 4))
+    def panel(parent):
+        return tk.Frame(parent, bg=SK["panel"], bd=3, relief="raised", padx=16, pady=12)
+
+    # --- folder panel ---
+    p1 = panel(body)
+    p1.pack(fill="x")
+    Engraved(p1, "SOURCE FOLDER").pack(anchor="w")
+    row = tk.Frame(p1, bg=SK["panel"])
+    row.pack(fill="x", pady=(8, 8))
     folder_var = tk.StringVar()
-    entry = ttk.Entry(row, textvariable=folder_var)
-    entry.pack(side="left", fill="x", expand=True, ipady=3)
+    entry = tk.Entry(row, textvariable=folder_var, font=(FONT, 11), bg=SK["well"], fg=SK["ink"],
+                     relief="sunken", bd=3, highlightthickness=0, insertbackground=SK["ink"])
+    entry.pack(side="left", fill="x", expand=True, ipady=5)
     entry.bind("<Return>", lambda e: scan())
-    sub_var = tk.BooleanVar(value=False)
 
     def browse():
         d = filedialog.askdirectory(title="Choose folder to organize")
@@ -288,61 +460,66 @@ def run_gui():
             folder_var.set(os.path.normpath(d))
             scan()
 
-    ttk.Button(row, text="\U0001F4C2  Browse...", command=browse).pack(side="left", padx=(10, 0))
-    ttk.Checkbutton(card1, text="Include files inside subfolders", variable=sub_var,
-                    command=lambda: scan()).pack(anchor="w", pady=(6, 0))
+    SkeuButton(row, "Browse...", browse, width=120, bg=SK["panel"]).pack(side="left", padx=(12, 0))
+    sub_var = tk.BooleanVar(value=False)
+    sw = tk.Frame(p1, bg=SK["panel"])
+    sw.pack(fill="x")
+    ToggleSwitch(sw, sub_var, command=lambda: scan(), bg=SK["panel"]).pack(side="left")
+    tk.Label(sw, text="Include files inside subfolders", bg=SK["panel"], fg=SK["ink"],
+             font=(FONT, 10)).pack(side="left", padx=10)
 
-    # ---- summary chips ----
-    chips = ttk.Frame(body)
-    chips.pack(fill="x", pady=(14, 8))
+    # --- read-out strip (LCD + category plates) ---
+    ro = tk.Frame(body, bg=SK["chassis"], pady=12)
+    ro.pack(fill="x")
+    lcd_var = tk.StringVar(value="00 FILES READY")
+    tk.Label(ro, textvariable=lcd_var, bg=SK["lcd_bg"], fg=SK["lcd_fg"], font=(MONO, 15, "bold"),
+             bd=4, relief="sunken", padx=14, pady=8).pack(side="left", padx=(0, 14))
+    plates = tk.Frame(ro, bg=SK["chassis"])
+    plates.pack(side="left", fill="x")
 
-    def render_chips(counts, sizes):
-        for w in chips.winfo_children():
-            w.destroy()
-        if not counts:
-            return
+    def render_plates(counts, sizes):
+        for wdg in plates.winfo_children():
+            wdg.destroy()
         for cat in list(CATEGORIES) + [OTHER]:
             if cat not in counts:
                 continue
-            chip = tk.Frame(chips, bg=T["card"], highlightbackground=T["border"],
-                            highlightthickness=1)
-            chip.pack(side="left", padx=(0, 8))
-            tk.Frame(chip, bg=CATEGORY_COLORS[cat], width=5).pack(side="left", fill="y")
-            inner = tk.Frame(chip, bg=T["card"])
-            inner.pack(side="left", padx=10, pady=6)
-            tk.Label(inner, text=f"{CATEGORY_ICONS[cat]} {cat}", bg=T["card"], fg=T["text"],
-                     font=(FONT, 9, "bold")).pack(anchor="w")
-            tk.Label(inner, text=f"{counts[cat]} files · {human_size(sizes[cat])}",
-                     bg=T["card"], fg=T["muted"], font=(FONT, 8)).pack(anchor="w")
+            col = CATEGORY_COLORS[cat]
+            pl = tk.Frame(plates, bg=col, bd=2, relief="raised")
+            pl.pack(side="left", padx=(0, 8))
+            tk.Label(pl, text=f"{CATEGORY_ICONS[cat]} {cat}", bg=col, fg="#FFFFFF",
+                     font=(FONT, 9, "bold"), padx=8, pady=1).pack(fill="x")
+            tk.Label(pl, text=f"{counts[cat]} · {human_size(sizes[cat])}", bg=darken(col, .4),
+                     fg="#EFFFF3", font=(MONO, 9), padx=8).pack(fill="x")
 
-    # ---- preview card ----
-    card2 = ttk.Frame(body, style="Card.TFrame", padding=(0, 12, 0, 0))
-    card2.pack(fill="both", expand=True)
-    head = ttk.Frame(card2, style="Card.TFrame")
-    head.pack(fill="x", padx=16, pady=(0, 8))
-    ttk.Label(head, text="2  Review the planned moves", style="Section.TLabel").pack(side="left")
+    # --- preview panel ---
+    p2 = tk.Frame(body, bg=SK["panel"], bd=3, relief="raised", padx=16, pady=12)
+    p2.pack(fill="both", expand=True)
+    head = tk.Frame(p2, bg=SK["panel"])
+    head.pack(fill="x", pady=(0, 8))
+    Engraved(head, "PLANNED MOVES").pack(side="left")
     count_var = tk.StringVar(value="")
-    ttk.Label(head, textvariable=count_var, style="Muted.TLabel").pack(side="right")
+    tk.Label(head, textvariable=count_var, bg=SK["panel"], fg=SK["engrave"],
+             font=(FONT, 9)).pack(side="right")
 
-    wrap = ttk.Frame(card2, style="Card.TFrame")
-    wrap.pack(fill="both", expand=True)
+    well = tk.Frame(p2, bg=SK["well"], bd=3, relief="sunken")
+    well.pack(fill="both", expand=True)
     cols = ("category", "file", "size", "from")
     heads = {"category": "Move to", "file": "File", "size": "Size", "from": "Current location"}
-    tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="extended")
-    for c, w, anchor in (("category", 170, "w"), ("file", 300, "w"),
-                         ("size", 90, "e"), ("from", 380, "w")):
+    tree = ttk.Treeview(well, columns=cols, show="headings", selectmode="extended")
+    for c, wd, anchor in (("category", 170, "w"), ("file", 300, "w"),
+                          ("size", 90, "e"), ("from", 380, "w")):
         tree.heading(c, text=heads[c], command=lambda c=c: sort_by(c))
-        tree.column(c, width=w, anchor=anchor, stretch=(c in ("file", "from")))
-    vsb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.column(c, width=wd, anchor=anchor, stretch=(c in ("file", "from")))
+    vsb = ttk.Scrollbar(well, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=vsb.set)
     tree.pack(side="left", fill="both", expand=True)
     vsb.pack(side="right", fill="y")
     for cat, col in CATEGORY_COLORS.items():
         tree.tag_configure(cat, foreground=col)
-    tree.tag_configure("stripe", background=T["stripe"])
+    tree.tag_configure("stripe", background="#F0F3F7")
 
     empty_var = tk.StringVar(value="Choose a folder above to see what will be moved.")
-    empty_lbl = tk.Label(wrap, textvariable=empty_var, bg=T["card"], fg=T["muted"],
+    empty_lbl = tk.Label(well, textvariable=empty_var, bg=SK["well"], fg=SK["engrave"],
                          font=(FONT, 11))
 
     def show_empty(show):
@@ -351,33 +528,44 @@ def run_gui():
         else:
             empty_lbl.place_forget()
 
-    # ---- action bar ----
-    actions = ttk.Frame(body, padding=(0, 12, 0, 0))
+    # --- action bar ---
+    actions = tk.Frame(body, bg=SK["chassis"], pady=12)
     actions.pack(fill="x")
-    ttk.Button(actions, text="↻  Rescan", command=lambda: scan()).pack(side="left")
-    remove_btn = ttk.Button(actions, text="✕  Remove selected", command=lambda: remove_selected())
-    remove_btn.pack(side="left", padx=8)
-    ttk.Button(actions, text="↶  Undo last run", command=lambda: undo()).pack(side="left")
-    go_btn = ttk.Button(actions, text="Confirm and Move  ▶", style="Accent.TButton",
-                        command=lambda: confirm_and_move(), state="disabled")
+    SkeuButton(actions, "Rescan", lambda: scan(), width=110).pack(side="left")
+    SkeuButton(actions, "Remove selected", lambda: remove_selected(), width=160).pack(side="left", padx=10)
+    SkeuButton(actions, "Undo last run", lambda: undo(), width=140).pack(side="left")
+    go_btn = SkeuButton(actions, "Confirm and Move", lambda: confirm_and_move(), kind="primary",
+                        width=210, height=46)
     go_btn.pack(side="right")
+    go_btn.set_enabled(False)
 
-    # ---- status bar ----
-    sbar = tk.Frame(root, bg=T["card"], highlightbackground=T["border"], highlightthickness=1)
+    # --- LED status strip ---
+    sbar = tk.Frame(root, bg=SK["dark"], bd=3, relief="sunken")
     sbar.pack(fill="x", side="bottom")
-    status = tk.StringVar(value="Ready")
-    tk.Label(sbar, textvariable=status, bg=T["card"], fg=T["muted"], font=(FONT, 9),
-             anchor="w").pack(side="left", padx=14, pady=6)
-    bar = ttk.Progressbar(sbar, mode="determinate", length=220)
-    bar.pack(side="right", padx=14, pady=6)
+    led = tk.Canvas(sbar, width=22, height=22, bg=SK["dark"], bd=0, highlightthickness=0)
+    led.pack(side="left", padx=(10, 4), pady=6)
+    status = tk.StringVar(value="READY")
+    tk.Label(sbar, textvariable=status, bg=SK["dark"], fg="#9CF5B6", font=(MONO, 10, "bold"),
+             anchor="w").pack(side="left", padx=6)
+    bar = GlossProgress(sbar, width=260, height=20)
+    bar.pack(side="right", padx=12, pady=6)
 
-    # ---- behavior ----
+    def set_led(color):
+        led.delete("all")
+        led.create_oval(3, 3, 19, 19, fill=darken(color, .5), outline="#000000")
+        led.create_oval(4, 4, 18, 18, fill=color, outline="")
+        led.create_oval(7, 6, 12, 10, fill="#FFFFFF", outline="")
+
+    def say(text, color="#46F07A"):
+        status.set(text.upper())
+        set_led(color)
+
+    # -------------------------------- behavior --------------------------------
     def refresh_tree():
         tree.delete(*tree.get_children())
         plan_map.clear()
         counts, sizes = {}, {}
-        items = state.get("plan", [])
-        for i, (src, dst) in enumerate(items):
+        for i, (src, dst) in enumerate(state["plan"]):
             cat = dst.parent.name
             try:
                 sz = src.stat().st_size
@@ -390,10 +578,12 @@ def run_gui():
             iid = tree.insert("", "end", tags=tags, values=(
                 f"{CATEGORY_ICONS.get(cat, '')} {cat}{new}", src.name, human_size(sz), str(src.parent)))
             plan_map[iid] = (src, dst)
-        render_chips(counts, sizes)
-        count_var.set(f"{len(plan_map)} file(s) ready to move")
-        go_btn.state(["!disabled"] if plan_map else ["disabled"])
-        show_empty(not plan_map)
+        render_plates(counts, sizes)
+        n = len(plan_map)
+        lcd_var.set(f"{n:02d} FILES READY")
+        count_var.set(f"{n} file(s) planned")
+        go_btn.set_enabled(n > 0)
+        show_empty(n == 0)
 
     def scan():
         state["plan"], state["folder"] = [], None
@@ -405,40 +595,45 @@ def run_gui():
         folder = Path(text)
         if not folder.is_dir():
             empty_var.set("That folder does not exist.")
-            status.set("Folder not found.")
+            say("Folder not found", "#FF4D3D")
             refresh_tree()
             return
         if is_protected_folder(folder):
             empty_var.set("Protected location (drive root or system folder).\nPick another folder.")
-            status.set("Protected location refused.")
+            say("Protected location refused", "#FF4D3D")
             refresh_tree()
             return
-        status.set("Scanning...")
+        say("Scanning...", "#FFB020")
         root.update_idletasks()
         state["plan"] = build_plan(folder, sub_var.get())
         state["folder"] = folder
         empty_var.set("Nothing to organize here. Everything is already sorted.")
         refresh_tree()
-        status.set(f"Scanned {folder}")
+        say(f"Scanned {folder}")
 
     def sort_by(col):
         last_col, rev = state["sort"]
         rev = (not rev) if last_col == col else False
         state["sort"] = (col, rev)
-        key = (lambda iid: tree.set(iid, col).lower()) if col != "size" else \
-              (lambda iid: plan_map[iid][0].stat().st_size if plan_map[iid][0].exists() else 0)
+
+        def size_of(iid):
+            try:
+                return plan_map[iid][0].stat().st_size
+            except OSError:
+                return 0
+
+        key = size_of if col == "size" else (lambda iid: tree.set(iid, col).lower())
         for idx, iid in enumerate(sorted(tree.get_children(), key=key, reverse=rev)):
             tree.move(iid, "", idx)
 
     def remove_selected():
         sel = tree.selection()
         if not sel:
-            status.set("Select one or more rows first.")
+            say("Select one or more rows first", "#FFB020")
             return
-        keep = [v for k, v in plan_map.items() if k not in sel]
-        state["plan"] = keep
+        state["plan"] = [v for k, v in plan_map.items() if k not in sel]
         refresh_tree()
-        status.set(f"Removed {len(sel)} item(s) from the plan.")
+        say(f"Removed {len(sel)} item(s) from the plan")
 
     def confirm_and_move():
         plan, folder = list(plan_map.values()), state["folder"]
@@ -451,7 +646,7 @@ def run_gui():
                     "Create new folders?",
                     f"These folders do not exist yet inside:\n{folder}\n\n{names}\n\n"
                     "Create them automatically?", icon="question"):
-                status.set("Cancelled. No folders were created and no files were moved.")
+                say("Cancelled. Nothing created or moved", "#FFB020")
                 return
             for d in new_dirs:
                 d.mkdir(parents=True, exist_ok=True)
@@ -460,15 +655,13 @@ def run_gui():
                 f"Move {len(plan)} file(s) into category folders inside:\n\n{folder}\n\n"
                 "You can undo this afterwards with 'Undo last run'. Continue?",
                 icon="warning"):
-            status.set("Cancelled. No files were moved.")
+            say("Cancelled. No files were moved", "#FFB020")
             return
-        bar["maximum"] = len(plan)
-        go_btn.state(["disabled"])
+        go_btn.set_enabled(False)
 
         def progress(i, n):
-            bar["value"] = i
-            status.set(f"Moving files... {i} of {n}")
-            root.update_idletasks()
+            bar.set(i, n)
+            say(f"Moving files... {i} of {n}", "#FFB020")
 
         moved, errors = execute_plan(folder, plan, progress)
         msg = f"Moved {len(moved)} file(s)."
@@ -476,9 +669,10 @@ def run_gui():
             msg += f"\n\n{len(errors)} could not be moved:\n" + "\n".join(
                 f"• {Path(s).name}: {e}" for s, e in errors[:8])
         messagebox.showinfo(APP_NAME, msg)
-        bar["value"] = 0
+        bar.set(0, 1)
         scan()
-        status.set(f"Done. Moved {len(moved)} file(s)" + (f", {len(errors)} failed." if errors else "."))
+        say(f"Done. Moved {len(moved)} file(s)" + (f", {len(errors)} failed" if errors else ""),
+            "#FF4D3D" if errors else "#46F07A")
 
     def undo():
         text = folder_var.get().strip().strip('"')
@@ -496,14 +690,22 @@ def run_gui():
             msg += "\n\n" + "\n".join(errors[:8])
         messagebox.showinfo(APP_NAME, msg)
         scan()
-        status.set(f"Undo complete. Restored {restored} file(s).")
+        say(f"Undo complete. Restored {restored} file(s)")
 
     menu = tk.Menu(root, tearoff=0)
     menu.add_command(label="Remove from plan", command=remove_selected)
-    tree.bind("<Button-3>", lambda e: (tree.identify_row(e.y) and
-              (tree.selection_add(tree.identify_row(e.y)) or menu.tk_popup(e.x_root, e.y_root))))
+
+    def right_click(e):
+        iid = tree.identify_row(e.y)
+        if iid:
+            if iid not in tree.selection():
+                tree.selection_set(iid)
+            menu.tk_popup(e.x_root, e.y_root)
+
+    tree.bind("<Button-3>", right_click)
     tree.bind("<Delete>", lambda e: remove_selected())
 
+    set_led("#46F07A")
     show_empty(True)
     root.mainloop()
 
